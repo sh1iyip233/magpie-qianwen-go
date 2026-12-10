@@ -58,7 +58,7 @@
 - `auth.methods`：一个 keyless 的本地连接方式，`authorize()` 返回占位 key `local`。
 - `auth.loader`：确保 qwenapi 已启动，然后返回 `{ baseURL, apiKey }`。
 - `provider.models`：从 `GET /v1/models` 动态刷新模型；失败时回退到内置列表。
-- `auth.usage`：从 qwenapi `/status` 读取千问的 **5 小时 / 每周**额度，并显示已用百分比和重置时间。
+- `auth.usage`：从 qwenapi `/status` 读取千问的 **5 小时 / 每周**额度，并用账号的会员等级（如「高级套餐」）作为套餐名显示已用百分比和重置时间。
 - 插件加载、连接和请求时都会确保 qwenapi 运行；已运行则复用：
   ```text
   node D:\qwenapi\dist\cli.js serve --host 127.0.0.1 --port 8317

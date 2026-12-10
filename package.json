@@ -1,6 +1,6 @@
 {
   "name": "magpie-qwenapi",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "千问GO：把千问桌面端（QianwenApp）的订阅额度接入 Magpie，自动启动本地 qwenapi 网关并注册千问模型。",
   "repository": {
     "type": "git",

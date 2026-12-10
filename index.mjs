@@ -367,9 +367,13 @@ export async function QwenApiPlugin({ client, magpie } = {}, options = {}) {
               span: scope?.scope === "5H" ? 5 * 3600 : scope?.scope === "WEEKLY" ? 7 * 24 * 3600 : 0,
             };
           });
-          return { plan: "qwenapi（千问桌面端）", windows };
+          const plan =
+            status?.membership?.memberName ??
+            status?.membership?.memberType ??
+            "千问桌面端";
+          return { plan, windows };
         } catch {
-          return { plan: "qwenapi", windows: [] };
+          return { plan: "千问桌面端", windows: [] };
         }
       },
     },
