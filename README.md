@@ -243,7 +243,7 @@ node scripts/e2e-web-login.mjs
 | 离线模式报 401 / `not_logged_in` | 导出会话过期：让千问 App 在线一次，重新点“导入千问 App 登录态”。 |
 | 离线模式报 `sign_failed` / 没有 WSG key | 重新导入；导出时 App 必须保持登录。 |
 | 请求报连接失败 | 本地网关方式：先手动 `qwenapi doctor` / `qwenapi serve`，确认 8317 正常；再看 Magpie 日志里的 `[qwenapi]` 行。 |
-| 启动报 `qwenapi CLI was not found` | 设置 `cliPath` option 或 `QWENAPI_CLI=D:\qwenapi\dist\cli.js`。 |
+| 启动报 `qwenapi CLI was not found` | 确认插件目录有 `gateway/cli.cjs`；或设置 `cliPath` option / `QWENAPI_CLI=D:\qwenapi\dist\cli.cjs`。 |
 | 启动报 `node` 找不到 | 设置 `QWENAPI_NODE=C:\Program Files\nodejs\node.exe`。 |
 | API key 401 | 如果设置了 `apiKey` option，插件的 health/models 请求会带同一个 key；检查 qwenapi 是否是用同一个 key 启动的。 |
 | 9229 被占用 | qwenapi 需要千问 agent host 的 Node inspector；关闭其他 9229 调试器，或重启千问 App。 |
