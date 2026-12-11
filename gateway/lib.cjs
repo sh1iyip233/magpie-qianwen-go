@@ -31842,12 +31842,13 @@ function loadConfig(overrides = {}) {
   };
 }
 function defaultAppPath() {
-  const candidates = [
-    (0, import_node_path.join)(process.env.LOCALAPPDATA ?? "", "Programs", "QianwenApp", "qianwen.exe"),
-    (0, import_node_path.join)(process.env.PROGRAMFILES ?? "", "QianwenApp", "qianwen.exe"),
-    (0, import_node_path.join)(process.env["PROGRAMFILES(X86)"] ?? "", "QianwenApp", "qianwen.exe")
-  ].filter(Boolean);
-  for (const candidate of candidates) {
+  const roots = [
+    process.env.LOCALAPPDATA ? (0, import_node_path.join)(process.env.LOCALAPPDATA, "Programs", "QianwenApp") : null,
+    process.env.PROGRAMFILES ? (0, import_node_path.join)(process.env.PROGRAMFILES, "QianwenApp") : null,
+    process.env["PROGRAMFILES(X86)"] ? (0, import_node_path.join)(process.env["PROGRAMFILES(X86)"], "QianwenApp") : null
+  ].filter((root) => Boolean(root));
+  for (const root of roots) {
+    const candidate = (0, import_node_path.join)(root, "qianwen.exe");
     if ((0, import_node_fs.existsSync)(candidate)) return (0, import_node_path.resolve)(candidate);
   }
   return null;
@@ -32193,6 +32194,16 @@ function sessionPath() {
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+function readProfile(value) {
+  if (!isRecord(value)) return void 0;
+  const field = (key) => typeof value[key] === "string" ? value[key] : null;
+  return {
+    uId: field("uId"),
+    nickname: field("nickname"),
+    mobile: field("mobile"),
+    avatarUrl: field("avatarUrl")
+  };
+}
 function loadSession(path = sessionPath()) {
   if (!(0, import_node_fs3.existsSync)(path)) return null;
   let parsed;
@@ -32225,7 +32236,10 @@ function loadSession(path = sessionPath()) {
     wsgKeys: Object.fromEntries(
       Object.entries(wsgKeys).filter(([, value]) => typeof value === "string")
     ),
-    models: parsed.models
+    models: parsed.models,
+    // The exported nickname/avatar let /status name the account without the
+    // app or the web page; dropping it here silently lost that label.
+    profile: readProfile(parsed.profile)
   };
 }
 function saveSession(session, path = sessionPath()) {
@@ -32940,7 +32954,7 @@ var QuantumBridge = class {
       loggedIn: authResult.ok,
       auth: authResult.ok ? {
         uid: authResult.auth.uId ? `${authResult.auth.uId.slice(0, 3)}***` : null,
-        utdIdLen: authResult.auth.utdId.length,
+        utdIdLen: String(authResult.auth.utdId ?? "").length,
         kpsLen: authResult.auth.kpsWg.length,
         signLen: authResult.auth.signWg.length
       } : null,
@@ -33202,6 +33216,22 @@ var NativeBridge = class {
           signal: controller.signal
         });
         job.status = response.status;
+        if (!response.ok) {
+          const text2 = await response.text().catch(() => "");
+          queue.fail(upstreamHttpError(response.status, text2, response.headers.get("retry-after")));
+          return;
+        }
+        const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+        if (contentType && !contentType.includes("text/event-stream")) {
+          const text2 = await response.text();
+          if (!text2.trim() || isUpstreamErrorPayload(text2)) {
+            queue.fail(upstreamPayloadError(text2));
+            return;
+          }
+          queue.push(text2);
+          queue.end();
+          return;
+        }
         if (!response.body) {
           const text2 = await response.text();
           if (text2) queue.push(text2);
@@ -33216,6 +33246,10 @@ var NativeBridge = class {
           if (value && value.byteLength > 0) {
             queue.push(decoder.decode(value, { stream: true }));
           }
+        }
+        if (!job.aborted) {
+          const tail = decoder.decode();
+          if (tail) queue.push(tail);
         }
         queue.end();
       } catch (error) {
@@ -33415,7 +33449,7 @@ var NativeBridge = class {
       loggedIn: Boolean(auth.kpsWg && auth.signWg || this.session.cookies.length > 0),
       auth: {
         uid: auth.uId ? `${auth.uId.slice(0, 3)}***` : null,
-        utdIdLen: auth.utdId.length,
+        utdIdLen: String(auth.utdId ?? "").length,
         kpsLen: auth.kpsWg.length,
         signLen: auth.signWg.length
       },
@@ -33509,6 +33543,88 @@ var NativeBridge = class {
     this.jobs.delete(job.id);
   }
 };
+var MAX_ERROR_BODY = 500;
+function parseUpstreamErrorBody(text2) {
+  if (!text2.trim()) return { code: null, message: null };
+  let parsed;
+  try {
+    parsed = JSON.parse(text2);
+  } catch {
+    return { code: null, message: text2.trim().slice(0, MAX_ERROR_BODY) };
+  }
+  if (!parsed || typeof parsed !== "object") return { code: null, message: null };
+  const record = parsed;
+  const error = record.error;
+  const errorRecord = error && typeof error === "object" ? error : null;
+  const pick = (...values) => {
+    for (const value of values) {
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+    return null;
+  };
+  return {
+    code: pick(record.code, record.errorCode, record.error_code, errorRecord?.code),
+    message: pick(
+      record.message,
+      record.msg,
+      record.errorMsg,
+      record.error_description,
+      errorRecord?.message,
+      errorRecord?.msg,
+      typeof error === "string" ? error : null
+    )
+  };
+}
+function isUpstreamErrorPayload(text2) {
+  try {
+    const parsed = JSON.parse(text2);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    if (Array.isArray(parsed.choices)) return false;
+    return Boolean(parsed.error) || parsed.success === false || typeof parsed.code === "string" && ("msg" in parsed || "message" in parsed);
+  } catch {
+    return false;
+  }
+}
+function upstreamHttpError(status, body, retryAfter) {
+  const { code, message } = parseUpstreamErrorBody(body);
+  const detail = [code, message].filter(Boolean).join(": ");
+  const suffix = detail ? `: ${detail}` : "";
+  if (status === 429) {
+    const seconds = Number(retryAfter);
+    return new QwenApiError(
+      "rate_limited",
+      `The upstream Qwen endpoint rate-limited the request (HTTP 429${suffix}).`,
+      {
+        httpStatus: 429,
+        ...Number.isFinite(seconds) && seconds > 0 ? { retryAfter: Math.ceil(seconds) } : {}
+      }
+    );
+  }
+  if (status === 401 || status === 403) {
+    return new QwenApiError(
+      "not_logged_in",
+      `The upstream Qwen endpoint rejected the request (HTTP ${status}${suffix}). The saved login or signer key may have expired; run "qwenapi export" while the Qwen app is signed in, or "qwenapi web-login", then retry.`,
+      { httpStatus: 401, details: body.slice(0, MAX_ERROR_BODY) }
+    );
+  }
+  return new QwenApiError(
+    "upstream_error",
+    `The upstream Qwen endpoint returned HTTP ${status}${suffix}.`,
+    {
+      httpStatus: status >= 500 ? 502 : status,
+      details: body.slice(0, MAX_ERROR_BODY)
+    }
+  );
+}
+function upstreamPayloadError(body) {
+  const { code, message } = parseUpstreamErrorBody(body);
+  const detail = [code, message].filter(Boolean).join(": ");
+  return new QwenApiError(
+    "upstream_error",
+    detail ? `The upstream Qwen endpoint returned an error instead of a stream (${detail}).` : "The upstream Qwen endpoint returned an empty response.",
+    { httpStatus: 502, details: body.slice(0, MAX_ERROR_BODY) || void 0 }
+  );
+}
 function signNative(key, valueToSign) {
   const prefix = WSG_SECURE_NO_WINDOWS.toString(16).padStart(4, "0");
   const digest = (0, import_node_crypto3.createHmac)("sha1", key).update(valueToSign, "utf8").digest("hex");
@@ -34027,7 +34143,7 @@ function createGatewayServer(options) {
       logger.error("request failed", { code: apiError.code, message: apiError.message });
       if (!res.headersSent) {
         sendJson(res, apiError.httpStatus, apiError.toOpenAI(), apiError.retryAfter);
-      } else if (!res.writableEnded) {
+      } else if (!res.writableEnded && !res.destroyed) {
         res.end();
       }
     }
@@ -34050,7 +34166,7 @@ async function handleChat(req, res, bridge, config, logger) {
   if (!Array.isArray(request.messages) || request.messages.length === 0) {
     throw new QwenApiError("invalid_request", "`messages` must be a non-empty array.");
   }
-  if (typeof request.n === "number" && request.n > 1) {
+  if (typeof request.n === "number" && request.n !== 1) {
     throw new QwenApiError("invalid_request", "Only n=1 is supported.");
   }
   const model = await bridge.resolveModel(request.model);
@@ -34164,20 +34280,43 @@ function parseAll(raw) {
 async function readBody(req, limit = 10 * 1024 * 1024) {
   return await new Promise((resolve2, reject) => {
     let size = 0;
+    let settled = false;
     const chunks = [];
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+      if (!req.destroyed) req.destroy();
+    };
     req.on("data", (chunk) => {
+      if (settled) return;
       size += chunk.length;
       if (size > limit) {
-        reject(
+        fail(
           new QwenApiError("invalid_request", "Request body is too large.", { httpStatus: 413 })
         );
-        req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on("end", () => resolve2(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", (error) => reject(error));
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve2(Buffer.concat(chunks).toString("utf8"));
+    });
+    req.on("error", fail);
+    req.on(
+      "aborted",
+      () => fail(new QwenApiError("invalid_request", "Client aborted the request.", { httpStatus: 400 }))
+    );
+    req.on("close", () => {
+      if (settled || req.complete) return;
+      fail(
+        new QwenApiError("invalid_request", "Client closed the connection before the body arrived.", {
+          httpStatus: 400
+        })
+      );
+    });
   });
 }
 function isLoopback(req) {
@@ -34193,6 +34332,7 @@ function checkAuthorization(req, config) {
   return provided === config.apiKey;
 }
 function sendJson(res, status, payload, retryAfter) {
+  if (res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",

@@ -516,19 +516,22 @@ async function startInProcessGateway(options) {
   const close = async () => {
     if (closed) return;
     closed = true;
-    await new Promise((resolve) => {
-      if (!server) return resolve();
-      try {
-        server.close(() => resolve());
-      } catch {
-        resolve();
-      }
-    });
+    // Abort in-flight jobs first: server.close() waits for open connections,
+    // and a streaming completion would otherwise block a re-login for minutes.
     try {
       await bridge.close?.();
     } catch {
       /* ignore */
     }
+    await new Promise((resolve) => {
+      if (!server) return resolve();
+      try {
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+      } catch {
+        resolve();
+      }
+    });
     if (inProcessGateway && inProcessGateway.server === server) inProcessGateway = null;
   };
 
