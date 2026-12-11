@@ -11,7 +11,7 @@
 
 仓库：<https://github.com/sh1iyip233/magpie-qianwen-go>
 
-> 本仓库只包含 Magpie 插件，不包含 `qwenapi` 网关本身。国内网页登录/本地网关/导入登录态都需要单独构建网关（插件默认从 `D:\qwenapi\dist\cli.js` 启动它）；国际版网页登录（OAuth）不需要网关。
+> 本仓库**内置了一个零依赖的 `qwenapi` CLI**：`gateway/cli.cjs`（由 qwenapi 0.3.0 打包）。下载插件即可使用国内导入/网页登录/本地网关，不需要另外构建网关。只有你想用本地最新的 qwenapi 源码时，才设置 `QWENAPI_CLI=<目录>\dist\cli.cjs`。国际版网页登录（OAuth）不经过网关。
 
 > 这不是 MCP server，也不是 Magpie 的 MCP 工具。不要加到 **Library › MCP servers**；它应该作为 **Plugin / Provider** 安装。
 
@@ -35,15 +35,9 @@
 **本地网关（国内千问，复用千问桌面端）**
 
 - 千问桌面端已安装、**正在运行并已登录**。
-- `qwenapi` **0.3.0+** 已构建（本仓库不含网关源码，需单独准备；`export` / `web-login` / `--signer native` 从 0.3.0 开始提供）：
-  ```bash
-  cd D:\qwenapi
-  pnpm install
-  pnpm build
-  qwenapi doctor
-  ```
-  如果网关在别的目录，设置 `QWENAPI_CLI=<该目录>\dist\cli.js`。
-- Node.js 在 PATH 中（qwenapi 本身需要 Node）。如果 Magpie 进程找不到 `node`，设置 `QWENAPI_NODE` 为 `node.exe` 的绝对路径。
+- 网关已内置：插件会优先用 `gateway/cli.cjs`，不需要 `pnpm install` 或构建。
+- 运行网关需要 Node.js 或 Bun。插件会优先用自身运行时（`process.execPath`）；如果 Magpie 宿主不是 Node/Bun，设置 `QWENAPI_NODE` 为 `node.exe` 的绝对路径。
+- 可选：想用本地 `qwenapi` 源码的最新构建，设置 `QWENAPI_CLI=<目录>\dist\cli.cjs`，或把插件放在 `qwenapi` 仓库的 `magpie-plugin` 目录里（会优先用 `../dist/cli.cjs`）。
 
 ## 国内会员为什么不能“抓登录态”直接用
 
@@ -141,9 +135,13 @@ sign = hex(15351, 2 bytes) + HMAC-SHA1(key, value_to_sign)
   qwenapi `GET /v1/models` 刷新；失败时回退到内置列表。
 - `auth.usage`：网页登录显示账号与套餐；本地方式从 qwenapi `/status` 读取千问的
   **5 小时 / 每周**额度，并用会员等级（如「高级套餐」）作为套餐名显示已用百分比和重置时间。
+  同时读取 `/status` 的 `account`（千问昵称，如 `Qwen2240`）作为账号名：额度卡片显示该昵称，
+  并写回登录态的 `metadata.email`，替代 Magpie 对 `api` 登录默认显示的「API key」。
+  昵称来自导出的登录态、千问桌面端 Local Storage 缓存（`account_info_atom`）或网页首页的
+  `window._USER_`；不需要额外登录。
 - 只有选择本地网关/导入方式后，插件才会启动 qwenapi（登录时启动，之后每次请求前确保运行）；已运行则复用：
   ```text
-  node D:\qwenapi\dist\cli.js serve --host 127.0.0.1 --port 8317
+  node <插件目录>\gateway\cli.cjs serve --host 127.0.0.1 --port 8317
   ```
   如果 8317 已经有健康的 qwenapi，则直接复用，不会重复启动。
 - 重新登录/导入时，插件会先 `POST /shutdown` 停掉旧网关（即使它由上一个插件宿主启动），再启动新的，确保切到刚导出的会话。
@@ -161,11 +159,11 @@ sign = hex(15351, 2 bytes) + HMAC-SHA1(key, value_to_sign)
 | `host` | `127.0.0.1` | qwenapi 监听地址；不要改成公网 |
 | `port` | `8317` | qwenapi 端口 |
 | `apiKey` | 空 | 显式设置时，插件会用 `--api-key` 启动 qwenapi，并让 provider 使用同一个 key |
-| `cliPath` | 自动解析 | `qwenapi/dist/cli.js` 的绝对路径；插件被复制到别处时使用 |
+| `cliPath` | 自动解析 | 网关 CLI（`cli.cjs`）的绝对路径；默认用内置的 `gateway/cli.cjs` |
 
 环境变量：
 
-- `QWENAPI_CLI`：`dist/cli.js` 的绝对路径。
+- `QWENAPI_CLI`：网关 `cli.cjs` 的绝对路径（默认用内置 `gateway/cli.cjs`）。
 - `QWENAPI_NODE`：`node.exe` 的绝对路径（GUI 启动 Magpie 时 PATH 可能不同）。
 - `QWENAPI_API_KEY`：显式 API key（同 `apiKey` option）。
 - `QWENAPI_PLUGIN_STOP=1`：插件卸载时停止它启动的 qwenapi；默认不停止，便于 Magpie 热重载复用。
