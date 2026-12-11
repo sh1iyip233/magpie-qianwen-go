@@ -16,7 +16,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const PROVIDER = "qwenapi";
@@ -115,6 +115,35 @@ function log(level, message) {
 
 function originOf(host, port) {
   return `http://${host}:${port}`;
+}
+
+/** The account name the gateway reports (Qwen nickname), when it knows one. */
+function accountNameOf(status) {
+  const name = typeof status?.account?.name === "string" ? status.account.name.trim() : "";
+  return name;
+}
+
+/** The account id, used when no nickname is known. */
+function accountIdOf(status) {
+  const id = typeof status?.account?.id === "string" ? status.account.id.trim() : "";
+  return id;
+}
+
+/**
+ * Magpie labels an `api` sign-in by auth.metadata.email, so record the name the
+ * gateway found there. The key and any other metadata are kept as they were.
+ */
+async function rememberAccountName(client, auth, name) {
+  if (!name || !auth || auth.type !== "api" || typeof auth.key !== "string") return;
+  if (auth.metadata?.email === name) return;
+  try {
+    await client?.auth?.set?.({
+      path: { id: PROVIDER },
+      body: { ...auth, metadata: { ...(auth.metadata ?? {}), email: name } },
+    });
+  } catch (error) {
+    log("warn", `cannot record the account name: ${error.message}`);
+  }
 }
 
 function stringOption(magpie, options, key) {
@@ -425,15 +454,24 @@ function resolveCli(options) {
   if (configured) return resolve(String(configured));
   try {
     const require = createRequire(import.meta.url);
-    return join(dirname(require.resolve("qwenapi/package.json")), "dist", "cli.js");
+    return join(dirname(require.resolve("qwenapi/package.json")), "dist", "cli.cjs");
   } catch {
     /* qwenapi is not a package dependency */
   }
   const here = dirname(fileURLToPath(import.meta.url));
-  const sibling = join(here, "..", "dist", "cli.js");
+  // A local qwenapi checkout next to the plugin wins during development.
+  const sibling = join(here, "..", "dist", "cli.cjs");
   if (existsSync(sibling)) return sibling;
-  // This repository's default location. Set QWENAPI_CLI/cliPath if moved.
-  return "D:/qwenapi/dist/cli.js";
+  // A plugin checkout ships its own zero-dependency gateway here.
+  return join(here, "gateway", "cli.cjs");
+}
+
+/** Prefer the plugin host's own Node/Bun so PATH does not need a `node`. */
+function nodeBinary() {
+  if (process.env.QWENAPI_NODE) return process.env.QWENAPI_NODE;
+  const name = basename(process.execPath || "").toLowerCase();
+  if (/^(node|bun)(\.exe)?$/.test(name)) return process.execPath;
+  return "node";
 }
 
 async function isHealthy(origin, apiKey) {
@@ -469,7 +507,7 @@ async function ensureGateway(options) {
         `qwenapi CLI was not found at ${cliPath}. Set the plugin's cliPath option or QWENAPI_CLI.`,
       );
     }
-    const node = process.env.QWENAPI_NODE || "node";
+    const node = nodeBinary();
     const args = [
       cliPath,
       "serve",
@@ -580,7 +618,7 @@ async function exportSession(options) {
       `qwenapi CLI was not found at ${cliPath}. Set the plugin's cliPath option or QWENAPI_CLI.`,
     );
   }
-  const node = process.env.QWENAPI_NODE || "node";
+  const node = nodeBinary();
   log("info", "exporting the Qwen app login state (one time)");
   const child = spawn(node, [cliPath, "export", "--log-level", "warn"], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -629,7 +667,7 @@ async function webLoginSession(options) {
       `qwenapi CLI was not found at ${cliPath}. Set the plugin's cliPath option or QWENAPI_CLI.`,
     );
   }
-  const node = process.env.QWENAPI_NODE || "node";
+  const node = nodeBinary();
   log("info", "opening the browser for the qianwen.com sign-in (one time)");
   const child = spawn(node, [cliPath, "web-login", "--log-level", "warn"], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -775,6 +813,21 @@ export async function QwenApiPlugin({ client, magpie } = {}, options = {}) {
     cliPath: stringOption(magpie, options, "cliPath"),
   };
 
+  /** The sign-in result metadata that names the account (Magpie reads email). */
+  async function accountMetadata() {
+    try {
+      const response = await fetch(`${originOf(host, port)}/status`, {
+        headers: configuredKey ? { authorization: `Bearer ${apiKey}` } : undefined,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) return {};
+      const name = accountNameOf(await response.json());
+      return name ? { metadata: { email: name } } : {};
+    } catch {
+      return {};
+    }
+  }
+
   const fallbackModels = configModels(baseURL, FALLBACK_MODELS);
   const fallbackOAuthModels = configModels(OAUTH.apiBase, FALLBACK_OAUTH_MODELS);
 
@@ -855,7 +908,7 @@ export async function QwenApiPlugin({ client, magpie } = {}, options = {}) {
               await exportSession(gatewayOptions);
               await ensureGateway(gatewayOptions);
               log("info", "登录态已导出；之后可以不启动千问 App");
-              return { type: "success", key: apiKey };
+              return { type: "success", key: apiKey, ...(await accountMetadata()) };
             } catch (error) {
               throw new Error(error.message);
             }
@@ -872,7 +925,7 @@ export async function QwenApiPlugin({ client, magpie } = {}, options = {}) {
               await webLoginSession(gatewayOptions);
               await ensureGateway(gatewayOptions);
               log("info", "国内网页登录完成；之后不需要启动千问 App");
-              return { type: "success", key: apiKey };
+              return { type: "success", key: apiKey, ...(await accountMetadata()) };
             } catch (error) {
               throw new Error(error.message);
             }
@@ -890,7 +943,7 @@ export async function QwenApiPlugin({ client, magpie } = {}, options = {}) {
             } catch (error) {
               throw new Error(error.message);
             }
-            return { type: "success", key: apiKey };
+            return { type: "success", key: apiKey, ...(await accountMetadata()) };
           },
         },
       ],
@@ -951,6 +1004,15 @@ export async function QwenApiPlugin({ client, magpie } = {}, options = {}) {
             windows: [],
           };
         }
+        // Magpie reads usage() on its own — often right after it (re)starts and
+        // before any chat request has gone through loader(). The gateway is a
+        // child process that does not survive a Magpie/app restart, so start it
+        // here; otherwise the quota card stays empty until the first completion.
+        try {
+          await ensureGateway(gatewayOptions);
+        } catch (error) {
+          log("warn", `cannot start qwenapi for the quota read: ${error.message}`);
+        }
         try {
           const response = await fetch(`${originOf(host, port)}/status`, {
             headers: configuredKey ? { authorization: `Bearer ${apiKey}` } : undefined,
@@ -988,7 +1050,10 @@ export async function QwenApiPlugin({ client, magpie } = {}, options = {}) {
             status?.membership?.memberName ??
             status?.membership?.memberType ??
             "千问桌面端";
-          return { plan, windows };
+          const name = accountNameOf(status);
+          if (name) await rememberAccountName(client, auth, name);
+          const user = name || accountIdOf(status);
+          return { plan, ...(user ? { user } : {}), windows };
         } catch {
           return { plan: "千问桌面端", windows: [] };
         }

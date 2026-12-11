@@ -1,7 +1,7 @@
 {
   "name": "magpie-qwenapi",
   "version": "0.4.0",
-  "description": "千问GO：把 Qwen 订阅接入 Magpie。支持导入千问 App 登录态（一次性导出，之后无需 App）、本地 qwenapi 网关和网页登录（国际版）。",
+  "description": "千问GO：把 Qwen 订阅接入 Magpie。内置零依赖 qwenapi 网关，支持导入千问 App 登录态（首次，之后无需 App）、国内网页登录和本地网关，以及国际版 Qwen 订阅 OAuth。",
   "scripts": {
     "test": "node --test \"test/*.test.mjs\""
   },
@@ -19,7 +19,8 @@
   "files": [
     "index.mjs",
     "README.md",
-    "qianwen-icon.png"
+    "qianwen-icon.png",
+    "gateway/cli.cjs"
   ],
   "keywords": [
     "magpie",
