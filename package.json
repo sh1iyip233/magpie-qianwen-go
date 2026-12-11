@@ -20,7 +20,8 @@
     "index.mjs",
     "README.md",
     "qianwen-icon.png",
-    "gateway/cli.cjs"
+    "gateway/cli.cjs",
+    "gateway/lib.cjs"
   ],
   "keywords": [
     "magpie",

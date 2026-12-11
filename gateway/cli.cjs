@@ -37114,7 +37114,7 @@ var CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Api-Key, OpenAI-Beta"
 };
 function createGatewayServer(options) {
-  const { bridge, config, logger } = options;
+  const { bridge, config, logger, onShutdown } = options;
   return (0, import_node_http.createServer)(async (req, res) => {
     const started = Date.now();
     res.setHeader("Access-Control-Allow-Origin", CORS_HEADERS["Access-Control-Allow-Origin"]);
@@ -37147,7 +37147,11 @@ function createGatewayServer(options) {
           });
         }
         sendJson(res, 200, { status: "shutting_down" });
-        setTimeout(() => process.exit(0), 100);
+        if (onShutdown) {
+          setTimeout(onShutdown, 50);
+        } else {
+          setTimeout(() => process.exit(0), 100);
+        }
         return;
       }
       if (req.method === "GET" && (url.pathname === "/v1/models" || url.pathname === "/models")) {

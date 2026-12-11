@@ -1,23 +1,28 @@
-# Bundled qwenapi CLI
+# Bundled qwenapi gateway
 
-`cli.cjs` is a self-contained build of `qwenapi` 0.3.0 (CJS, all dependencies
-bundled: commander, picocolors, chrome-remote-interface/ws). It lets this
-plugin work without a separate qwenapi checkout or `pnpm build`.
+Self-contained builds of `qwenapi` 0.3.0 (CJS, all dependencies bundled:
+commander, picocolors, chrome-remote-interface/ws). No `node_modules` is
+required.
 
-- Runtime: Node.js or Bun (Windows). No `node_modules` required.
-- Commands used by the plugin: `serve`, `export`, `web-login`.
-- The file is generated, not hand-edited. Regenerate from the qwenapi repo:
+- `lib.cjs` — in-process library (`createBridge`, `createGatewayServer`,
+  `loadConfig`, `loadSession`, `webLogin`, …). `index.mjs` loads it with
+  `createRequire()` and runs the HTTP gateway **inside the plugin host**, with no
+  child process for normal requests.
+- `cli.cjs` — standalone CLI used for the one-time `export` / `web-login`
+  commands and as a fallback when the plugin host cannot run the library
+  in-process. Commands: `serve`, `export`, `web-login`.
 
-  ```bash
-  cd D:\qwenapi
-  pnpm install
-  pnpm build
-  pnpm bundle:plugin
-  ```
+Runtime: Node.js or Bun on Windows. The plugin prefers an explicit
+`QWENAPI_CLI` path or a sibling `../dist/cli.cjs`, then the bundled CLI.
 
-- If you want a local qwenapi build instead, set `QWENAPI_CLI` to its
-  `dist/cli.cjs`; the plugin prefers an explicit path and a sibling
-  `../dist/cli.cjs` over this bundled copy.
+The files are generated, not hand-edited. Regenerate from the qwenapi repo:
 
-The bundle contains no user credentials, cookies or session data. Exports and
+```bash
+cd D:\qwenapi
+pnpm install
+pnpm build
+pnpm bundle:plugin
+```
+
+The bundles contain no user credentials, cookies or session data. Exports and
 sessions are written at runtime to `~/.qwenapi/session.json`.

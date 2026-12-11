@@ -90,12 +90,16 @@ const FALLBACK_OAUTH_MODELS = FALLBACK_MODELS.slice(0, 3).map((model) => ({
   input: ["text", "image", "video"],
 }));
 
+const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
+
 // Module-level so repeated plugin loads reuse one gateway.
 let gatewayPromise = null;
 let gatewayChild = null;
 let gatewayOwned = false;
 let stopping = false;
 let activeClient = null;
+let gatewayLib = null;
+let inProcessGateway = null;
 
 function clean(text) {
   return String(text ?? "").slice(0, 400);
@@ -156,6 +160,7 @@ function stringOption(magpie, options, key) {
   candidates.push(options?.[key]);
   for (const value of candidates) {
     if (typeof value === "string" && value.trim()) return value.trim();
+    if (typeof value === "number" && Number.isFinite(value)) return String(value);
   }
   return undefined;
 }
@@ -458,12 +463,11 @@ function resolveCli(options) {
   } catch {
     /* qwenapi is not a package dependency */
   }
-  const here = dirname(fileURLToPath(import.meta.url));
   // A local qwenapi checkout next to the plugin wins during development.
-  const sibling = join(here, "..", "dist", "cli.cjs");
+  const sibling = join(PLUGIN_DIR, "..", "dist", "cli.cjs");
   if (existsSync(sibling)) return sibling;
   // A plugin checkout ships its own zero-dependency gateway here.
-  return join(here, "gateway", "cli.cjs");
+  return join(PLUGIN_DIR, "gateway", "cli.cjs");
 }
 
 /** Prefer the plugin host's own Node/Bun so PATH does not need a `node`. */
@@ -472,6 +476,84 @@ function nodeBinary() {
   const name = basename(process.execPath || "").toLowerCase();
   if (/^(node|bun)(\.exe)?$/.test(name)) return process.execPath;
   return "node";
+}
+
+function loadGatewayLib() {
+  if (gatewayLib) return gatewayLib;
+  const require = createRequire(import.meta.url);
+  gatewayLib = require(join(PLUGIN_DIR, "gateway", "lib.cjs"));
+  return gatewayLib;
+}
+
+function gatewayLogger() {
+  const write = (level, message, meta) => {
+    const extra = meta && typeof meta === "object" ? ` ${JSON.stringify(meta)}` : "";
+    log(level, `${message}${extra}`);
+  };
+  return {
+    debug: (message, meta) => write("debug", message, meta),
+    info: (message, meta) => write("info", message, meta),
+    warn: (message, meta) => write("warn", message, meta),
+    error: (message, meta) => write("error", message, meta),
+  };
+}
+
+/** Run the gateway inside the plugin host: no child process, no extra node. */
+async function startInProcessGateway(options) {
+  const lib = loadGatewayLib();
+  const host = String(options.host ?? DEFAULT_HOST);
+  const port = Number(options.port ?? DEFAULT_PORT);
+  const config = lib.loadConfig({
+    host,
+    port,
+    apiKey: options.apiKey ? String(options.apiKey) : null,
+    signer: "auto",
+  });
+  const logger = gatewayLogger();
+  const { bridge } = lib.createBridge(config, logger);
+  let server = null;
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await new Promise((resolve) => {
+      if (!server) return resolve();
+      try {
+        server.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    try {
+      await bridge.close?.();
+    } catch {
+      /* ignore */
+    }
+    if (inProcessGateway && inProcessGateway.server === server) inProcessGateway = null;
+  };
+
+  try {
+    await bridge.connect();
+    await bridge.auth();
+    await bridge.listModels().catch(() => null);
+    server = lib.createGatewayServer({
+      bridge,
+      config,
+      logger,
+      onShutdown: () => {
+        void close();
+      },
+    });
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, host, () => resolve());
+    });
+    inProcessGateway = { server, bridge, close, origin: originOf(host, port) };
+    log("info", `in-process qwenapi gateway listening at ${originOf(host, port)}`);
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 async function isHealthy(origin, apiKey) {
@@ -501,6 +583,24 @@ async function ensureGateway(options) {
   }
 
   gatewayPromise = (async () => {
+    // Normal serving is in-process; the CLI is a fallback for hosts where the
+    // bundled library cannot start (for example a restricted runtime).
+    if (!inProcessGateway) {
+      try {
+        await startInProcessGateway(options);
+        if (await isHealthy(origin, apiKey)) return;
+      } catch (error) {
+        log(
+          "warn",
+          `in-process qwenapi gateway unavailable: ${error.message}; falling back to CLI`,
+        );
+      }
+    }
+    if (inProcessGateway) {
+      await inProcessGateway.close();
+      inProcessGateway = null;
+    }
+
     const cliPath = resolveCli(options);
     if (!existsSync(cliPath)) {
       throw new Error(
@@ -579,6 +679,16 @@ async function stopGateway(options) {
   const port = Number(options.port ?? DEFAULT_PORT);
   const origin = originOf(host, port);
   const apiKey = options.apiKey ? String(options.apiKey) : null;
+  if (inProcessGateway) {
+    const current = inProcessGateway;
+    inProcessGateway = null;
+    gatewayPromise = null;
+    try {
+      await current.close();
+    } catch {
+      /* ignore */
+    }
+  }
   try {
     await fetch(`${origin}/shutdown`, {
       method: "POST",
@@ -1077,6 +1187,16 @@ export async function QwenApiPlugin({ client, magpie } = {}, options = {}) {
       // Leave an already-running gateway alone. If this plugin started it, keep
       // it too by default: Magpie may reload plugins, and stopping the gateway
       // would invalidate in-flight sessions. Set QWENAPI_PLUGIN_STOP=1 to stop.
+      if (process.env.QWENAPI_PLUGIN_STOP === "1" && inProcessGateway) {
+        const current = inProcessGateway;
+        inProcessGateway = null;
+        gatewayPromise = null;
+        try {
+          await current.close();
+        } catch {
+          /* ignore */
+        }
+      }
       if (process.env.QWENAPI_PLUGIN_STOP === "1" && gatewayChild && gatewayOwned) {
         stopping = true;
         try {
