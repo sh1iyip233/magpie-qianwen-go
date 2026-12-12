@@ -34717,6 +34717,9 @@ function configDir() {
 function configPath() {
   return (0, import_node_path.join)(configDir(), "config.json");
 }
+function ensureConfigDir() {
+  (0, import_node_fs.mkdirSync)(configDir(), { recursive: true });
+}
 function loadConfig(overrides = {}) {
   let fileConfig = {};
   const path = configPath();
@@ -35895,6 +35898,11 @@ var QuantumBridge = class {
         cause: error
       });
     }
+    if (parsed?.success === false) {
+      throw new QwenApiError("upstream_error", "Credits endpoint returned an error.", {
+        details: parsed?.errorMsg ?? parsed?.errorCode ?? null
+      });
+    }
     const data = parsed?.data ?? {};
     const scopes = Array.isArray(data.scopes) ? data.scopes.map((scope) => ({
       scope: String(scope.scope ?? ""),
@@ -35980,10 +35988,12 @@ var QuantumBridge = class {
       (auth) => ({ ok: true, auth }),
       (error) => ({ ok: false, error })
     );
-    const catalog = await this.listModels().catch(() => null);
-    const quota = await this.getQuota().catch(() => null);
-    const membership = await this.getMembership().catch(() => null);
-    const account = await this.getAccount().catch(() => null);
+    const [catalog, quota, membership, account] = await Promise.all([
+      this.listModels().catch(() => null),
+      this.getQuota().catch(() => null),
+      this.getMembership().catch(() => null),
+      this.getAccount().catch(() => null)
+    ]);
     return {
       ...this.getInfo(),
       loggedIn: authResult.ok,
@@ -36397,6 +36407,11 @@ var NativeBridge = class {
         cause: error
       });
     }
+    if (parsed?.success === false) {
+      throw new QwenApiError("upstream_error", "Credits endpoint returned an error.", {
+        details: parsed?.errorMsg ?? parsed?.errorCode ?? null
+      });
+    }
     const data = parsed?.data ?? {};
     const scopes = Array.isArray(data.scopes) ? data.scopes.map((scope) => ({
       scope: String(scope.scope ?? ""),
@@ -36475,10 +36490,12 @@ var NativeBridge = class {
   }
   async getStatus() {
     const auth = this.session.auth;
-    const catalog = await this.listModels().catch(() => null);
-    const quota = await this.getQuota().catch(() => null);
-    const membership = await this.getMembership().catch(() => null);
-    const account = await this.getAccount().catch(() => null);
+    const [catalog, quota, membership, account] = await Promise.all([
+      this.listModels().catch(() => null),
+      this.getQuota().catch(() => null),
+      this.getMembership().catch(() => null),
+      this.getAccount().catch(() => null)
+    ]);
     return {
       ...this.getInfo(),
       loggedIn: Boolean(auth.kpsWg && auth.signWg || this.session.cookies.length > 0),
@@ -36828,7 +36845,6 @@ async function readWsgKeys(pid) {
 var import_node_child_process4 = require("child_process");
 var import_node_fs5 = require("fs");
 var import_node_net = require("net");
-var import_node_os3 = require("os");
 var import_node_path5 = require("path");
 var import_promises4 = require("timers/promises");
 var import_chrome_remote_interface2 = __toESM(require_chrome_remote_interface(), 1);
@@ -36839,7 +36855,18 @@ var EDGE_X86 = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.ex
 var EDGE_X64 = "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe";
 var CHROME_X64 = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
 var CHROME_X86 = "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe";
-function launchBrowser(args) {
+function launchBrowser(port, profile) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new QwenApiError("internal_error", "The browser debug port is invalid.");
+  }
+  const args = [
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${profile}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-sync",
+    LOGIN_URL
+  ];
   const options = { stdio: "ignore", windowsHide: false, shell: false };
   if ((0, import_node_fs5.existsSync)(EDGE_X86)) {
     return (0, import_node_child_process4.spawn)("C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", args, options);
@@ -36929,16 +36956,10 @@ async function webLogin(options = {}) {
     );
   }
   const port = await pickPort(options.port ?? DEFAULT_PORT);
-  const profile = (0, import_node_fs5.mkdtempSync)((0, import_node_path5.join)((0, import_node_os3.tmpdir)(), "qwenapi-web-"));
+  ensureConfigDir();
+  const profile = (0, import_node_fs5.mkdtempSync)((0, import_node_path5.join)(configDir(), "web-profile-"));
   status(`opening a browser for ${LOGIN_URL} \u2026`);
-  const child = launchBrowser([
-    `--remote-debugging-port=${port}`,
-    `--user-data-dir=${profile}`,
-    "--no-first-run",
-    "--no-default-browser-check",
-    "--disable-sync",
-    LOGIN_URL
-  ]);
+  const child = launchBrowser(port, profile);
   let client = null;
   try {
     const deadline = Date.now() + timeoutMs;
@@ -37443,7 +37464,15 @@ async function readBody(req, limit = 10 * 1024 * 1024) {
   return await new Promise((resolve2, reject) => {
     let size = 0;
     let settled = false;
+    let overLimit = false;
+    let discarded = 0;
+    let drainTimer;
     const chunks = [];
+    const finishReject = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
     const fail = (error) => {
       if (settled) return;
       settled = true;
@@ -37451,28 +37480,44 @@ async function readBody(req, limit = 10 * 1024 * 1024) {
       if (!req.destroyed) req.destroy();
     };
     req.on("data", (chunk) => {
+      if (overLimit) {
+        discarded += chunk.length;
+        if (discarded > limit && !req.destroyed) req.destroy();
+        return;
+      }
       if (settled) return;
       size += chunk.length;
       if (size > limit) {
-        fail(
+        overLimit = true;
+        chunks.length = 0;
+        finishReject(
           new QwenApiError("invalid_request", "Request body is too large.", { httpStatus: 413 })
         );
+        drainTimer = setTimeout(() => {
+          if (!req.destroyed) req.destroy();
+        }, 5e3);
+        drainTimer.unref?.();
         return;
       }
       chunks.push(chunk);
     });
     req.on("end", () => {
-      if (settled) return;
+      if (drainTimer) clearTimeout(drainTimer);
+      if (overLimit || settled) return;
       settled = true;
       resolve2(Buffer.concat(chunks).toString("utf8"));
     });
-    req.on("error", fail);
-    req.on(
-      "aborted",
-      () => fail(new QwenApiError("invalid_request", "Client aborted the request.", { httpStatus: 400 }))
-    );
+    req.on("error", (error) => {
+      if (overLimit) return;
+      fail(error);
+    });
+    req.on("aborted", () => {
+      if (overLimit) return;
+      fail(new QwenApiError("invalid_request", "Client aborted the request.", { httpStatus: 400 }));
+    });
     req.on("close", () => {
-      if (settled || req.complete) return;
+      if (drainTimer) clearTimeout(drainTimer);
+      if (overLimit || settled || req.complete) return;
       fail(
         new QwenApiError("invalid_request", "Client closed the connection before the body arrived.", {
           httpStatus: 400
@@ -37514,7 +37559,6 @@ program2.command("serve").description("Start the OpenAI-compatible gateway.").op
   try {
     await bridge.connect();
     const auth = await bridge.auth();
-    const catalog = await bridge.listModels();
     const server = createGatewayServer({ bridge, config, logger: logger.child("http") });
     await new Promise((resolve2, reject) => {
       server.once("error", reject);
@@ -37524,10 +37568,18 @@ program2.command("serve").description("Start the OpenAI-compatible gateway.").op
       url: `http://${config.host}:${config.port}/v1`,
       signer: mode,
       agentPid: bridge.getInfo().agentPid,
-      uid: auth.uId ? `${auth.uId.slice(0, 3)}***` : null,
-      defaultModel: catalog.defaultModel,
-      models: catalog.models.map((model) => model.id)
+      uid: auth.uId ? `${auth.uId.slice(0, 3)}***` : null
     });
+    void bridge.listModels().then(
+      (catalog) => logger.info("models available", {
+        defaultModel: catalog.defaultModel,
+        models: catalog.models.map((model) => model.id)
+      })
+    ).catch(
+      (error) => logger.warn("model panel unavailable; /v1/models will retry on demand", {
+        error: error.message
+      })
+    );
     logger.info(
       `OpenAI clients: baseURL=http://${config.host}:${config.port}/v1, apiKey=local`
     );

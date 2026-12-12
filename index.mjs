@@ -538,7 +538,9 @@ async function startInProcessGateway(options) {
   try {
     await bridge.connect();
     await bridge.auth();
-    await bridge.listModels().catch(() => null);
+    // Do not block the listener on the remote model panel; /v1/models fetches
+    // it on demand and the plugin's discovery has its own short timeout.
+    void bridge.listModels().catch(() => null);
     server = lib.createGatewayServer({
       bridge,
       config,

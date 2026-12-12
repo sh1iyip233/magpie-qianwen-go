@@ -207,7 +207,7 @@ console.log(await hooks.provider.models(null, { auth: { type: 'oauth', access: '
 - **关闭千问 App 后复测**：`taskkill /IM qianwen.exe` 后再请求 native 网关，`/status` 仍是 `native-session`、额度仍可读、对话仍返回 `OK`。
 - **网页 cookie 会话**：用同一份 cookie + `cna`（作为 `ut`），把 `kps_wg`/`sign_wg` 置空，native 网关仍返回 200 / `OK`；请求只带 cookie、`x-device-id` 和 sign，不带任何 `X-U-*`。
 - **`qwenapi web-login` 启动/清理**：打开 Edge、连上 CDP、等待登录；未登录超时后会关闭整个浏览器进程树并删除临时 profile（无残留）。真实浏览器登录需要你本人扫码/输手机号，未代做。
-- 测试：网关 41 个、插件 18 个，全部通过。
+- 测试：网关 43 个、插件 18 个，全部通过。
 - **工具调用**：native 模式下带 `tools` / `tool_choice` 的请求返回标准 `tool_calls`（`finish_reason: "tool_calls"`），`reasoning_content` 也保留。
 - 插件“导入千问 App 登录态”按钮：导出成功 → 停掉旧网关 → 启动新网关 → `/health` 正常。
 - 插件模块语法与默认导出。
